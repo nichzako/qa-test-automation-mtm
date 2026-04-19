@@ -26,3 +26,6 @@ Public Const CATEGORY_TPLUS1 As String = "T+1"
 Public Const CATEGORY_SGD As String = "SGD"
 
 Public Const CONFIDENTIAL_MASK As String = "***MASKED***"
+
+' Sheet for historical run tracking (ข้อ 10 — QA Review refactor)
+Public Const SHEET_RUN_HISTORY As String = "RunHistory"

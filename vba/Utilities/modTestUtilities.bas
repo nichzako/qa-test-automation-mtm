@@ -156,15 +156,32 @@ End Function
 
 Public Function WaitForElement(ByVal driver As Object, ByVal locator As String, Optional ByVal timeoutSeconds As Long = 30) As Boolean
     Dim startTime As Date
+    Dim foundEl As Object
+    Dim lastErr As Long
+    Dim lastDesc As String
 
     startTime = Now
     Do While DateDiff("s", startTime, Now) < timeoutSeconds
+        Set foundEl = Nothing
         On Error Resume Next
-        If Not driver.FindElementByCss(locator) Is Nothing Then
+        Set foundEl = driver.FindElementByCss(locator)
+        lastErr = Err.Number
+        lastDesc = Err.Description
+        Err.Clear
+        On Error GoTo 0
+
+        If Not foundEl Is Nothing Then
             WaitForElement = True
             Exit Function
         End If
-        On Error GoTo 0
+
+        ' If error is NOT element-not-found (e.g. session expired, driver crash)
+        ' exit loop immediately to avoid infinite waiting
+        If lastErr <> 0 And lastErr <> 7 Then
+            Debug.Print "[WaitForElement] Fatal error #" & lastErr & ": " & lastDesc & " — aborting wait"
+            Exit Do
+        End If
+
         DoEvents
         Application.Wait Now + TimeSerial(0, 0, 1)
     Loop
@@ -179,20 +196,43 @@ Public Function CreateWebDriver() As Object
     browserName = LCase$(GetConfigValue("Browser", "chrome"))
 
     Set driver = CreateObject("SeleniumVBA.WebDriver")
-    If browserName = "chrome" Then
-        driver.StartChrome
-    Else
-        driver.StartChrome
-    End If
+
+    Select Case browserName
+        Case "chrome"
+            driver.StartChrome
+        Case "edge"
+            driver.StartEdge
+        Case "firefox"
+            driver.StartFirefox
+        Case Else
+            ' Log warning about unsupported browser, fallback to Chrome
+            Debug.Print "[CreateWebDriver] WARNING: Unsupported browser '" & browserName & "', falling back to Chrome"
+            LogTestResult "SYS-BROWSER", "System", "Config", "Medium", _
+                "Browser=" & browserName, "Falling back to Chrome", RESULT_PASS, _
+                "Unsupported browser '" & browserName & "', using Chrome as fallback"
+            driver.StartChrome
+    End Select
+
     driver.OpenBrowser
 
     Set CreateWebDriver = driver
 End Function
 
 Public Function ExecuteScriptText(ByVal driver As Object, ByVal scriptText As String) As String
+    Dim lastErr As Long
+    Dim lastDesc As String
+
     On Error Resume Next
     ExecuteScriptText = CStr(driver.ExecuteScript(scriptText))
+    lastErr = Err.Number
+    lastDesc = Err.Description
+    Err.Clear
     On Error GoTo 0
+
+    If lastErr <> 0 Then
+        Debug.Print "[ExecuteScriptText] Error #" & lastErr & ": " & lastDesc
+        ExecuteScriptText = ""
+    End If
 End Function
 
 Public Function WaitForScriptValue(ByVal driver As Object, ByVal scriptText As String, Optional ByVal timeoutSeconds As Long = 30) As String
@@ -281,11 +321,20 @@ End Function
 
 Public Sub EnsureFolderExists(ByVal folderPath As String)
     Dim fso As Object
+    Dim parentPath As String
 
     Set fso = CreateObject("Scripting.FileSystemObject")
-    If Not fso.FolderExists(folderPath) Then
-        fso.CreateFolder folderPath
+
+    If fso.FolderExists(folderPath) Then Exit Sub
+
+    ' Recursive: create parent folders first if they don't exist
+    parentPath = fso.GetParentFolderName(folderPath)
+    If Len(parentPath) > 0 And Not fso.FolderExists(parentPath) Then
+        EnsureFolderExists parentPath
     End If
+
+    ' Now create this folder (parent is guaranteed to exist)
+    fso.CreateFolder folderPath
 End Sub
 
 Public Function FileExists(ByVal filePath As String) As Boolean
@@ -296,22 +345,35 @@ Public Function FolderExists(ByVal folderPath As String) As Boolean
     FolderExists = (Len(Dir$(folderPath, vbDirectory)) > 0)
 End Function
 
-Public Function VerifyEmailSent(ByVal subjectLine As String, ByVal recipientAddress As String) As Boolean
+Public Function VerifyEmailSent( _
+    ByVal subjectLine As String, _
+    ByVal recipientAddress As String, _
+    Optional ByVal sinceDate As Date = 0 _
+) As Boolean
     Dim outlookApp As Object
     Dim nameSpace As Object
     Dim sentFolder As Object
-    Dim items As Object
+    Dim allItems As Object
+    Dim filteredItems As Object
     Dim item As Object
+    Dim dateFilter As String
 
     On Error GoTo CleanFail
+
+    ' Default to today 00:00 to prevent false positives from old emails
+    If sinceDate = 0 Then sinceDate = Date
 
     Set outlookApp = GetObject(, "Outlook.Application")
     Set nameSpace = outlookApp.GetNamespace("MAPI")
     Set sentFolder = nameSpace.GetDefaultFolder(5)
-    Set items = sentFolder.Items
-    items.Sort "[SentOn]", True
+    Set allItems = sentFolder.Items
 
-    For Each item In items
+    ' Use Restrict filter instead of scanning all emails — much better performance
+    dateFilter = "[SentOn] >= '" & Format$(sinceDate, "mm/dd/yyyy hh:nn AM/PM") & "'"
+    Set filteredItems = allItems.Restrict(dateFilter)
+    filteredItems.Sort "[SentOn]", True
+
+    For Each item In filteredItems
         If InStr(1, item.Subject, subjectLine, vbTextCompare) > 0 Then
             If InStr(1, item.To, recipientAddress, vbTextCompare) > 0 Then
                 VerifyEmailSent = True
@@ -325,17 +387,36 @@ End Function
 
 Public Function RetryAction(ByVal actionName As String, ByVal maxRetries As Long, ByRef worker As Object) As Boolean
     Dim attempt As Long
+    Dim lastErr As Long
+    Dim lastDesc As String
+
+    ' Validate actionName is not empty
+    If Len(Trim$(actionName)) = 0 Then
+        Debug.Print "[RetryAction] ERROR: actionName is empty — skipping retry"
+        Exit Function
+    End If
 
     For attempt = 1 To maxRetries
+        Debug.Print "[RetryAction] Attempt " & attempt & "/" & maxRetries & " for '" & actionName & "'"
+
         On Error Resume Next
         worker.Run actionName
-        If Err.Number = 0 Then
-            RetryAction = True
-            Exit Function
-        End If
+        lastErr = Err.Number
+        lastDesc = Err.Description
         Err.Clear
         On Error GoTo 0
+
+        If lastErr = 0 Then
+            Debug.Print "[RetryAction] '" & actionName & "' succeeded on attempt " & attempt
+            RetryAction = True
+            Exit Function
+        Else
+            Debug.Print "[RetryAction] Attempt " & attempt & " failed — Error #" & lastErr & ": " & lastDesc
+        End If
     Next attempt
+
+    ' All retries exhausted
+    Debug.Print "[RetryAction] '" & actionName & "' FAILED after " & maxRetries & " attempts. Last error: " & lastDesc
 End Function
 
 Public Function BuildErrorEmailSubject(ByVal errorDescription As String) As String

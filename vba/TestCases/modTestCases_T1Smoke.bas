@@ -58,6 +58,44 @@ ErrorHandler:
 End Sub
 
 '=================================================================
+' Test Case ID: TC-MKT-001
+' Test Name: SET market status check — verify market is Closed/OffHour
+' Process: T#1 Normal
+' Category: Market
+' Priority: High
+' Precondition: SET website is reachable, Config has SETMarketUrl
+' Expected Result: Market status is Closed or OffHour
+'=================================================================
+Public Sub TC_MKT_001()
+    Dim driver As Object
+    Dim marketStatus As String
+    Dim failureReason As String
+    Dim screenshotPath As String
+
+    On Error GoTo ErrorHandler
+
+    Set driver = CreateWebDriver()
+
+    If OpenSETAndCheckStatus(driver, marketStatus, failureReason) Then
+        LogTestResult "TC-MKT-001", PROCESS_T1, CATEGORY_MARKET, "High", _
+            "Market status is Closed or OffHour", "Status=" & marketStatus, RESULT_PASS
+    Else
+        screenshotPath = CaptureScreenshot(driver, "TC-MKT-001")
+        LogTestResult "TC-MKT-001", PROCESS_T1, CATEGORY_MARKET, "High", _
+            "Market status is Closed or OffHour", failureReason, RESULT_FAIL, failureReason, "", screenshotPath
+    End If
+
+    SafeQuitDriver driver
+    Exit Sub
+
+ErrorHandler:
+    screenshotPath = CaptureScreenshot(driver, "TC-MKT-001")
+    LogTestResult "TC-MKT-001", PROCESS_T1, CATEGORY_MARKET, "High", _
+        "Market status is Closed or OffHour", Err.Description, RESULT_ERROR, Err.Description, "", screenshotPath
+    SafeQuitDriver driver
+End Sub
+
+'=================================================================
 ' Test Case ID: TC-MKT-002
 ' Test Name: SET closing price retrieval - market smoke 1
 ' Process: T#1 Normal
